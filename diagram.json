@@ -1,0 +1,21 @@
+
+{
+  "version": 1,
+  "author": "EV BMS Project",
+  "editor": "wokwi",
+  "parts": [
+    {
+      "id": "nucleo",
+      "type": "board-st-nucleo-c031c6"
+    }
+  ],
+  "connections": [
+    ["$serialMonitor:TX", "nucleo:PA3", "", []],
+    ["$serialMonitor:RX", "nucleo:PA2", "", []]
+  ],
+  "serialMonitor": {
+    "display": "always",
+    "newline": "lf"
+  },
+  "dependencies": {}
+}
