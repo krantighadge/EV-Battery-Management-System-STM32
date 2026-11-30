@@ -1,0 +1,4 @@
+[wokwi]
+version = 1
+firmware = "bms_task1_new.hex"
+elf = "bms_task1_new.elf"
