@@ -1,0 +1,16 @@
+# Object and compiled files
+*.o
+*.elf
+*.bin
+*.hex
+*.map
+
+# Temporary test executables
+bms_test_*
+lcd_test
+protection_test
+
+# Build directories
+build/
+Debug/
+Release/
