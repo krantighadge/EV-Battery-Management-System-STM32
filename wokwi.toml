@@ -1,4 +1,4 @@
 [wokwi]
 version = 1
-firmware = "bms_task1_uart.hex"
-elf = "bms_task1_uart.elf"
+firmware = "bms_firmware_integrated.hex"
+elf = "bms_firmware_integrated.elf"

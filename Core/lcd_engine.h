@@ -1,5 +1,6 @@
 #ifndef LCD_ENGINE_H
 
+#define LCD_ENGINE_H
 #define LCD_ROWS 2
 #define LCD_COLS 16
 #define LCD_PAGE_INTERVAL_MS 3000U

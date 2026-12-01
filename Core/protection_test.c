@@ -80,9 +80,12 @@ int main(void)
     input.relay_request = 1;
     Protection_Update(&input, &data, 7100U);
 
-    CHECK(data.relay_state == RELAY_ON, "Fresh relay request accepted");
+    
+    CHECK(data.relay_state == RELAY_ON,
+          "Relay ON after fresh request");
 
-    printf("\nTests passed: %d\n", passed);
+    printf("\n===== PROTECTION TEST SUMMARY =====\n");
+    printf("Tests passed: %d\n", passed);
     printf("Tests failed: %d\n", failed);
 
     return (failed == 0) ? 0 : 1;
