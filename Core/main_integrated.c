@@ -1,8 +1,12 @@
 
+#include <stdint.h>
+#include <stddef.h>
+
 #include "bms_core.h"
 #include "protection.h"
 #include "lcd_engine.h"
-
+#include "fault_state_machine.h"
+#include "bms_analytics.h"
 
 /* STM32C031 register addresses */
 #define RCC_BASE       0x40021000UL
@@ -30,16 +34,13 @@ static void UART_Init(void)
     RCC_IOPENR |= (1U << 0);
     RCC_APBENR1 |= (1U << 17);
 
-    /* PA2: Alternate function mode */
     GPIOA_MODER &= ~(3U << 4);
     GPIOA_MODER |= (2U << 4);
 
-    /* PA2 AF1 = USART2_TX */
     GPIOA_AFRL &= ~(15U << 8);
     GPIOA_AFRL |= (1U << 8);
 
-    /* 48 MHz clock / 115200 baud */
-    USART2_CR1 = 0;
+    USART2_CR1 = 0U;
     USART2_BRR = 417U;
     USART2_CR1 = USART_ENABLE | USART_TX_ENABLE;
 }
@@ -67,7 +68,7 @@ static void UART_SendString(const char *str)
 static void UART_SendNumber(unsigned int value)
 {
     char digits[10];
-    unsigned int count = 0;
+    unsigned int count = 0U;
 
     do
     {
@@ -88,10 +89,10 @@ static void UART_SendVoltage(float voltage)
     unsigned int mv =
         (unsigned int)(voltage * 1000.0f + 0.5f);
 
+    unsigned int fraction = mv % 1000U;
+
     UART_SendNumber(mv / 1000U);
     UART_SendChar('.');
-
-    unsigned int fraction = mv % 1000U;
 
     if (fraction < 100U)
         UART_SendChar('0');
@@ -103,11 +104,101 @@ static void UART_SendVoltage(float voltage)
     UART_SendString(" V");
 }
 
+/* Print new FSM transition logs only once */
+static void UART_PrintNewLogs(
+    const FaultStateMachine *fsm,
+    uint32_t *last_log_next)
+{
+    uint32_t index;
+    const FsmLogEntry *entry;
+
+    if ((fsm == NULL) || (last_log_next == NULL))
+    {
+        return;
+    }
+
+    UART_SendString("\r\n");
+
+    while (*last_log_next != fsm->log_next)
+    {
+        index = *last_log_next;
+        entry = &fsm->log[index];
+
+        UART_SendString("\r\n========== FSM LOG ==========\r\n");
+
+        UART_SendString("FSM_LOG: TIME=");
+        UART_SendNumber((unsigned int)entry->timestamp_ms);
+
+        UART_SendString(" PREV=");
+        UART_SendString(
+            FSM_GetStateName(entry->previous_state)
+        );
+
+        UART_SendString(" NEW=");
+        UART_SendString(
+            FSM_GetStateName(entry->new_state)
+        );
+
+        UART_SendString(" FAULT_ID=");
+        UART_SendNumber((unsigned int)entry->fault_id);
+
+        UART_SendString(" SOURCE=");
+        UART_SendNumber((unsigned int)entry->fault_source);
+
+        UART_SendString("\r\n==============================\r\n");
+
+        *last_log_next =
+            (*last_log_next + 1U) % FSM_LOG_CAPACITY;
+    }
+}
+
+/* Print enterprise analytics */
+static void UART_PrintAnalytics(
+    const BmsAnalyticsData *analytics)
+{
+    if (analytics == NULL)
+        return;
+
+    UART_SendString("\r\n===== BMS ENTERPRISE ANALYTICS =====\r\n");
+
+    UART_SendString("Battery Risk Score: ");
+    UART_SendNumber(analytics->risk_score);
+    UART_SendString(" / 100\r\n");
+
+    UART_SendString("Battery Health Indicator: ");
+    UART_SendNumber(analytics->battery_health_percent);
+    UART_SendString(" %\r\n");
+
+    UART_SendString("Analytics Severity: ");
+    UART_SendString(
+        BMS_AnalyticsGetSeverityName(analytics->severity)
+    );
+    UART_SendString("\r\n");
+
+    UART_SendString("Fault Count: ");
+    UART_SendNumber((unsigned int)analytics->fault_count);
+    UART_SendString("\r\n");
+
+    UART_SendString("Historical Samples: ");
+    UART_SendNumber((unsigned int)analytics->history_count);
+    UART_SendString("\r\n");
+
+    UART_SendString("Recorded Fault Events: ");
+    UART_SendNumber((unsigned int)analytics->fault_history_count);
+    UART_SendString("\r\n");
+
+    UART_SendString("Maintenance Recommendation: ");
+    UART_SendString(analytics->maintenance_recommendation);
+    UART_SendString("\r\n");
+
+    UART_SendString("====================================\r\n");
+}
+
 /* Main application */
 int main(void)
 {
-    /* Simulated voltage readings for 16 battery cells */
-    float cell_voltage[BMS_NUM_CELLS] = {
+    float cell_voltage[BMS_NUM_CELLS] =
+    {
         3.75f, 3.76f, 3.74f, 3.75f,
         3.75f, 3.76f, 3.74f, 3.75f,
         3.75f, 3.76f, 3.74f, 3.75f,
@@ -122,158 +213,230 @@ int main(void)
     LcdEngine lcd;
     LcdInput lcd_input;
 
-    unsigned int simulated_time_ms = 0U;
+    FaultStateMachine fault_fsm;
+    FsmInput fsm_input;
+
+    BmsAnalyticsData analytics;
+
+    uint32_t simulated_time_ms = 0U;
+    uint32_t last_log_next = 0U;
 
     /* Initialize modules */
     UART_Init();
+
     Protection_Init(&protection_data);
     LCD_Init(&lcd);
+    FSM_Init(&fault_fsm);
+    BMS_AnalyticsInit(&analytics);
 
-    UART_SendString(
-        "\r\n===== EV BATTERY MANAGEMENT SYSTEM =====\r\n"
-    );
+    UART_SendString("\r\n===== EV BATTERY MANAGEMENT SYSTEM =====\r\n");
 
-    /* Perform BMS analysis */
-    BMS_Analyze(
-        cell_voltage,
-        65.0f,
-        0.5f,
-        0.0f,
-        &bms_result
-    );
-
-    if (bms_result.valid)
+    /* Continuous monitoring loop */
+    while (1)
     {
-        /* Protection monitoring */
-        protection_input.current = 0.0f;
-        protection_input.relay_request = 1;
+        /* Perform BMS analysis */
+        BMS_Analyze(
+            cell_voltage,
+            65.0f,
+            0.5f,
+            0.0f,
+            &bms_result
+        );
 
-        if (bms_result.strongest_voltage >
-            PROTECTION_OVERVOLTAGE_LIMIT)
+        if (bms_result.valid)
         {
-            protection_input.cell_voltage =
+            /* Protection monitoring */
+            protection_input.current = 0.0f;
+            protection_input.relay_request = 1;
+
+            if (bms_result.strongest_voltage >
+                PROTECTION_OVERVOLTAGE_LIMIT)
+            {
+                protection_input.cell_voltage =
+                    bms_result.strongest_voltage;
+            }
+            else
+            {
+                protection_input.cell_voltage =
+                    bms_result.weakest_voltage;
+            }
+
+            Protection_Update(
+                &protection_input,
+                &protection_data,
+                simulated_time_ms
+            );
+
+            /* Protection fault recovery */
+            if ((protection_data.fault != FAULT_NONE) &&
+                (protection_data.recovery_ready == 2))
+            {
+                if (Protection_ResetFault(&protection_data))
+                {
+                    UART_SendString(
+                        "Protection recovery: SUCCESS\r\n"
+                    );
+                }
+            }
+
+            /* Prepare FSM inputs */
+            fsm_input.timestamp_ms = simulated_time_ms;
+
+            /* Simulate ADC frozen sensor fault */
+            fsm_input.adc_value = 3.740f;
+
+            /* Relay command status */
+            fsm_input.relay_commanded =
+                (uint8_t)(
+                    (protection_data.fault == FAULT_NONE) &&
+                    (protection_input.relay_request != 0)
+                );
+
+            /* Relay feedback status */
+            fsm_input.relay_feedback =
+                (uint8_t)(
+                    protection_data.relay_state == RELAY_ON
+                );
+
+            /* Communication status */
+            fsm_input.communication_ok = 1U;
+
+            /* Battery fault status */
+            fsm_input.battery_fault =
+                (uint8_t)(
+                    bms_result.status != BMS_STATUS_NORMAL
+                );
+
+            /* Critical fault status */
+            fsm_input.critical_fault = 0U;
+
+            /* Run Fault State Machine */
+            FSM_Update(&fault_fsm, &fsm_input);
+
+            /* Update Enterprise Analytics */
+            BMS_AnalyticsUpdate(
+                &analytics,
+                &bms_result,
+                &fault_fsm,
+                simulated_time_ms
+            );
+
+            /* Print newly generated FSM logs */
+            UART_PrintNewLogs(
+                &fault_fsm,
+                &last_log_next
+            );
+
+            /* Prepare LCD information */
+            const char *battery_text =
+                (bms_result.status == BMS_STATUS_NORMAL)
+                ? "NORMAL" : "IMBALANCE";
+
+            const char *system_text =
+                (protection_data.fault == FAULT_NONE)
+                ? "NORMAL" : "FAULT";
+
+            unsigned int i = 0U;
+
+            while (battery_text[i] != '\0' && i < 16U)
+            {
+                lcd_input.battery_status[i] = battery_text[i];
+                i++;
+            }
+
+            lcd_input.battery_status[i] = '\0';
+
+            i = 0U;
+
+            while (system_text[i] != '\0' && i < 16U)
+            {
+                lcd_input.system_state[i] = system_text[i];
+                i++;
+            }
+
+            lcd_input.system_state[i] = '\0';
+
+            lcd_input.weakest_voltage =
+                bms_result.weakest_voltage;
+
+            lcd_input.strongest_voltage =
                 bms_result.strongest_voltage;
+
+            lcd_input.imbalance_mv =
+                bms_result.imbalance_mv;
+
+            lcd_input.state_of_charge_percent =
+                bms_result.state_of_charge_percent;
+
+            lcd_input.discharge_rate_c =
+                bms_result.discharge_rate_c;
+
+            lcd_input.relay_on =
+                (protection_data.relay_state == RELAY_ON);
+
+            LCD_Update(&lcd, &lcd_input, simulated_time_ms);
+
+            if (protection_data.fault != FAULT_NONE)
+            {
+                LCD_SetCriticalFault(
+                    &lcd,
+                    (unsigned int)protection_data.fault
+                );
+            }
+
+            /* Print BMS results */
+            UART_SendString("BMS Analysis: PASS\r\n");
+
+            UART_SendString("Weakest Cell: ");
+            UART_SendNumber(bms_result.weakest_cell);
+            UART_SendString(" | Voltage: ");
+            UART_SendVoltage(bms_result.weakest_voltage);
+            UART_SendString("\r\n");
+
+            UART_SendString("Strongest Cell: ");
+            UART_SendNumber(bms_result.strongest_cell);
+            UART_SendString(" | Voltage: ");
+            UART_SendVoltage(bms_result.strongest_voltage);
+            UART_SendString("\r\n");
+
+            UART_SendString("Imbalance: ");
+            UART_SendNumber(
+                (unsigned int)(bms_result.imbalance_mv + 0.5f)
+            );
+            UART_SendString(" mV\r\n");
+
+            UART_SendString("Adaptive Threshold: ");
+            UART_SendNumber(
+                (unsigned int)(
+                    bms_result.adaptive_threshold_mv + 0.5f
+                )
+            );
+            UART_SendString(" mV\r\n");
+
+            UART_SendString("State of Charge: ");
+            UART_SendNumber(
+                (unsigned int)(
+                    bms_result.state_of_charge_percent + 0.5f
+                )
+            );
+            UART_SendString(" %\r\n");
+
+            UART_SendString("Protection and LCD: UPDATED\r\n");
+
+            UART_SendString("Fault State: ");
+            UART_SendString(FSM_GetStateName(fault_fsm.state));
+            UART_SendString("\r\n");
+
+            /* Print analytics results */
+            UART_PrintAnalytics(&analytics);
+
+            UART_SendString("========================================\r\n");
         }
         else
         {
-            protection_input.cell_voltage =
-                bms_result.weakest_voltage;
+            UART_SendString("BMS Analysis: FAILED\r\n");
         }
 
-        Protection_Update(
-            &protection_input,
-            &protection_data,
-            simulated_time_ms
-        );
-
-        /* Prepare LCD information */
-               const char *battery_text =
-            (bms_result.status == BMS_STATUS_NORMAL)
-            ? "NORMAL" : "IMBALANCE";
-
-        const char *system_text =
-            (protection_data.fault == FAULT_NONE)
-            ? "NORMAL" : "FAULT";
-
-        unsigned int i = 0U;
-
-        while (battery_text[i] != '\0' && i < 16U)
-        {
-            lcd_input.battery_status[i] = battery_text[i];
-            i++;
-        }
-        lcd_input.battery_status[i] = '\0';
-
-        i = 0U;
-
-        while (system_text[i] != '\0' && i < 16U)
-        {
-            lcd_input.system_state[i] = system_text[i];
-            i++;
-        }
-        lcd_input.system_state[i] = '\0';
-
-        lcd_input.weakest_voltage =
-            bms_result.weakest_voltage;
-
-        lcd_input.strongest_voltage =
-            bms_result.strongest_voltage;
-
-        lcd_input.imbalance_mv =
-            bms_result.imbalance_mv;
-
-        lcd_input.state_of_charge_percent =
-            bms_result.state_of_charge_percent;
-
-        lcd_input.discharge_rate_c =
-            bms_result.discharge_rate_c;
-
-        lcd_input.relay_on =
-            (protection_data.relay_state == RELAY_ON);
-
-        /* Update LCD software display */
-        LCD_Update(
-            &lcd,
-            &lcd_input,
-            simulated_time_ms
-        );
-
-        if (protection_data.fault != FAULT_NONE)
-        {
-            LCD_SetCriticalFault(
-                &lcd,
-                (unsigned int)protection_data.fault
-            );
-        }
-
-        /* Print BMS results */
-        UART_SendString("BMS Analysis: PASS\r\n");
-
-        UART_SendString("Weakest Cell: ");
-        UART_SendNumber(bms_result.weakest_cell);
-        UART_SendString(" | Voltage: ");
-        UART_SendVoltage(bms_result.weakest_voltage);
-        UART_SendString("\r\n");
-
-        UART_SendString("Strongest Cell: ");
-        UART_SendNumber(bms_result.strongest_cell);
-        UART_SendString(" | Voltage: ");
-        UART_SendVoltage(bms_result.strongest_voltage);
-        UART_SendString("\r\n");
-
-        UART_SendString("Imbalance: ");
-        UART_SendNumber(
-            (unsigned int)(bms_result.imbalance_mv + 0.5f)
-        );
-        UART_SendString(" mV\r\n");
-
-        UART_SendString("Adaptive Threshold: ");
-        UART_SendNumber(
-            (unsigned int)(bms_result.adaptive_threshold_mv + 0.5f)
-        );
-        UART_SendString(" mV\r\n");
-
-        UART_SendString("State of Charge: ");
-        UART_SendNumber(
-            (unsigned int)(bms_result.state_of_charge_percent + 0.5f)
-        );
-        UART_SendString(" %\r\n");
-
-        UART_SendString("Protection and LCD: UPDATED\r\n");
-
-        UART_SendString(
-            "========================================\r\n"
-        );
-    }
-    else
-    {
-        UART_SendString(
-            "BMS Analysis: FAILED - INVALID INPUT\r\n"
-        );
-    }
-
-    /* Main application loop */
-    while (1)
-    {
+        simulated_time_ms += 100U;
     }
 }
