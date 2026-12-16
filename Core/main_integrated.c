@@ -220,6 +220,7 @@ int main(void)
 
     uint32_t simulated_time_ms = 0U;
     uint32_t last_log_next = 0U;
+    uint32_t last_analytics_print_ms = 0U;
 
     /* Initialize modules */
     UART_Init();
@@ -427,8 +428,12 @@ int main(void)
             UART_SendString(FSM_GetStateName(fault_fsm.state));
             UART_SendString("\r\n");
 
-            /* Print analytics results */
-            UART_PrintAnalytics(&analytics);
+            /* Print analytics results every 1000 ms */
+            if ((simulated_time_ms - last_analytics_print_ms) >= 1000U)
+            {
+                UART_PrintAnalytics(&analytics);
+                last_analytics_print_ms = simulated_time_ms;
+            }
 
             UART_SendString("========================================\r\n");
         }
