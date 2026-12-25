@@ -83,7 +83,31 @@ static void UART_SendNumber(unsigned int value)
     }
 }
 
-/* Send voltage */
+/* Send decimal number without unit for Blynk */
+static void UART_SendDecimal3(float value)
+{
+    unsigned int scaled =
+        (unsigned int)(value * 1000.0f + 0.5f);
+
+    unsigned int fraction = scaled % 1000U;
+
+    UART_SendNumber(scaled / 1000U);
+    UART_SendChar('.');
+
+    if (fraction < 100U)
+    {
+        UART_SendChar('0');
+    }
+
+    if (fraction < 10U)
+    {
+        UART_SendChar('0');
+    }
+
+    UART_SendNumber(fraction);
+}
+
+/* Send voltage with unit */
 static void UART_SendVoltage(float voltage)
 {
     unsigned int mv =
@@ -154,9 +178,11 @@ static void UART_PrintNewLogs(
 
 /* Print enterprise analytics */
 static void UART_PrintAnalytics(
-    const BmsAnalyticsData *analytics)
+    const BmsAnalyticsData *analytics,
+    const BmsData *bms,
+    const FaultStateMachine *fsm)
 {
-    if (analytics == NULL)
+    if (analytics == NULL || bms == NULL || fsm == NULL)
         return;
 
     UART_SendString("\r\n===== BMS ENTERPRISE ANALYTICS =====\r\n");
@@ -188,6 +214,61 @@ static void UART_PrintAnalytics(
     UART_SendString("\r\n");
 
     UART_SendString("Maintenance Recommendation: ");
+    UART_SendString(analytics->maintenance_recommendation);
+    UART_SendString("\r\n");
+
+    /* Blynk Virtual Pin V0 - Risk Score */
+    UART_SendString("BLYNK,V0,");
+    UART_SendNumber(analytics->risk_score);
+    UART_SendString("\r\n");
+
+    /* Blynk Virtual Pin V1 - Battery Health */
+    UART_SendString("BLYNK,V1,");
+    UART_SendNumber(analytics->battery_health_percent);
+    UART_SendString("\r\n");
+
+    /* Blynk Virtual Pin V2 - Severity */
+    UART_SendString("BLYNK,V2,");
+    UART_SendString(BMS_AnalyticsGetSeverityName(analytics->severity));
+    UART_SendString("\r\n");
+
+    /* Blynk Virtual Pin V3 - Fault Count */
+    UART_SendString("BLYNK,V3,");
+    UART_SendNumber((unsigned int)analytics->fault_count);
+    UART_SendString("\r\n");
+
+    /* Blynk Virtual Pin V4 - Uptime in seconds */
+    UART_SendString("BLYNK,V4,");
+    UART_SendNumber((unsigned int)(analytics->uptime_ms / 1000U));
+    UART_SendString("\r\n");
+
+    /* Blynk Virtual Pin V5 - Weakest Cell Voltage */
+    UART_SendString("BLYNK,V5,");
+    UART_SendDecimal3(bms->weakest_voltage);
+    UART_SendString("\r\n");
+
+    /* Blynk Virtual Pin V6 - Strongest Cell Voltage */
+    UART_SendString("BLYNK,V6,");
+    UART_SendDecimal3(bms->strongest_voltage);
+    UART_SendString("\r\n");
+
+    /* Blynk Virtual Pin V7 - Cell Imbalance */
+    UART_SendString("BLYNK,V7,");
+    UART_SendDecimal3(bms->imbalance_mv);
+    UART_SendString("\r\n");
+
+    /* Blynk Virtual Pin V8 - State of Charge */
+    UART_SendString("BLYNK,V8,");
+    UART_SendDecimal3(bms->state_of_charge_percent);
+    UART_SendString("\r\n");
+
+    /* Blynk Virtual Pin V9 - Operating State */
+    UART_SendString("BLYNK,V9,");
+    UART_SendString(FSM_GetStateName(fsm->state));
+    UART_SendString("\r\n");
+
+    /* Blynk Virtual Pin V10 - Maintenance Recommendation */
+    UART_SendString("BLYNK,V10,");
     UART_SendString(analytics->maintenance_recommendation);
     UART_SendString("\r\n");
 
@@ -284,7 +365,17 @@ int main(void)
             fsm_input.timestamp_ms = simulated_time_ms;
 
             /* Simulate ADC frozen sensor fault */
-            fsm_input.adc_value = 3.740f;
+          /* Simulate a changing ADC sensor reading */
+static float simulated_adc_voltage = 3.740f;
+
+simulated_adc_voltage += 0.001f;
+
+if (simulated_adc_voltage > 3.750f)
+{
+    simulated_adc_voltage = 3.740f;
+}
+
+fsm_input.adc_value = simulated_adc_voltage;
 
             /* Relay command status */
             fsm_input.relay_commanded =
@@ -431,7 +522,12 @@ int main(void)
             /* Print analytics results every 1000 ms */
             if ((simulated_time_ms - last_analytics_print_ms) >= 1000U)
             {
-                UART_PrintAnalytics(&analytics);
+                UART_PrintAnalytics(
+                    &analytics,
+                    &bms_result,
+                    &fault_fsm
+                );
+
                 last_analytics_print_ms = simulated_time_ms;
             }
 
