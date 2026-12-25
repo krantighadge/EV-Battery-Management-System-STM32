@@ -181,6 +181,37 @@ This project provides a foundation for future STM32-based battery management sys
 
 ## 12. Project Repository
 
-GitHub Repository:
+**GitHub Repository:**
+https://github.com/krantighadge/EV-Battery-Management-System-STM32
 
-Add your GitHub repository URL here.
+**Project Branch:** main
+
+**Firmware Platform:** STM32C031C6
+
+**Development Environment:** GitHub Codespaces and Visual Studio Code Web
+
+**Simulation Platform:** Wokwi
+
+**IoT Dashboard:** Blynk IoT
+
+## 13. System Architecture Diagram
+
+```mermaid
+flowchart TD
+    A[Battery Sensor Simulation] --> B[STM32C031C6 Microcontroller]
+
+    B --> C[BMS Cell Voltage Analysis]
+    C --> D[Battery Protection System]
+    D --> E[Fault State Machine]
+    E --> F[BMS Analytics]
+
+    F --> G[LCD Display]
+    F --> H[UART Telemetry]
+
+   H --> M[Wokwi UART Capture Log]
+M --> I[Python Blynk Bridge]
+    I --> J[Blynk Cloud]
+    J --> K[IoT Dashboard]
+
+    E --> L[Fault Event Logging]
+    L --> I
