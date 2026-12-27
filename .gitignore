@@ -1,8 +1,15 @@
+cat > .gitignore <<'EOF'
 # Object and compiled files
 *.o
+
+# Ignore generated firmware except integrated BMS firmware
 *.elf
-*.bin
 *.hex
+*.bin
+!bms_firmware_integrated.elf
+!bms_firmware_integrated.hex
+
+# Map files
 *.map
 
 # Temporary test executables
@@ -14,3 +21,4 @@ protection_test
 build/
 Debug/
 Release/
+EOF
